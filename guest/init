@@ -1,0 +1,250 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+set -eu
+
+BB=/bin/busybox
+trap 'echo "=== DMESG TAIL ==="; "$BB" dmesg | "$BB" tail -n 30 || true; echo "DAMON_PERF_SOURCES_E2E FAIL"; "$BB" reboot -f' EXIT
+
+"$BB" mount -t proc proc /proc
+"$BB" mount -t sysfs sysfs /sys
+"$BB" mount -t devtmpfs devtmpfs /dev
+"$BB" mkdir -p /tmp /sys/kernel/tracing
+"$BB" mount -t tmpfs -o size=256M tmpfs /tmp
+"$BB" mount -t tracefs tracefs /sys/kernel/tracing
+
+. /etc/damon/phases.env
+
+eval "$("$BB" awk '
+/^Node [0-9]+,/ { n = $2; sub(/,/, "", n); cur_spanned = 0 }
+$1 == "spanned" { cur_spanned = $2 + 0 }
+$1 == "start_pfn:" {
+    if (cur_spanned > 0) {
+        s = $2 * 4096; e = ($2 + cur_spanned) * 4096
+        if (n == 0 && s < 4096) s = 4096
+        if (!(n in min_s) || s < min_s[n]) min_s[n] = s
+        if (!(n in max_e) || e > max_e[n]) max_e[n] = e
+    }
+}
+END { printf "n0_start=%.0f\nn0_end=%.0f\nn1_start=%.0f\nn1_end=%.0f\n", min_s[0], max_e[0], min_s[1], max_e[1] }
+' /proc/zoneinfo)"
+
+echo "NUMA_RANGES node0=[$n0_start, $n0_end) node1=[$n1_start, $n1_end)"
+
+echo "=== CHECK 1: reports ABI, nr_dropped, producer_id, validation ==="
+reports_dir=/sys/kernel/mm/damon/admin/reports
+prod_dir="$reports_dir/producers"
+
+nr_dropped_mode=$("$BB" stat -c '%a' "$reports_dir/nr_dropped")
+nr_dropped_val=$("$BB" cat "$reports_dir/nr_dropped")
+echo "CHECK_NR_DROPPED_MODE=$nr_dropped_mode nr_dropped_val=$nr_dropped_val"
+[ "$nr_dropped_mode" = "400" ] || { echo "CHECK1 FAIL: expected nr_dropped mode 400 got $nr_dropped_mode"; exit 1; }
+
+echo 2 > "$prod_dir/nr_producers"
+p0_id=$("$BB" cat "$prod_dir/0/producer_id")
+p1_id=$("$BB" cat "$prod_dir/1/producer_id")
+[ "$p0_id" -eq 1 ] || { echo "CHECK1 FAIL: expected p0_id=1 got $p0_id"; exit 1; }
+[ "$p1_id" -eq 2 ] || { echo "CHECK1 FAIL: expected p1_id=2 got $p1_id"; exit 1; }
+
+test ! -e "$prod_dir/0/perf_event/sample_weight_struct" || { echo "CHECK1 FAIL: sample_weight_struct exists"; exit 1; }
+echo "CHECK_ABSENT sample_weight_struct=0"
+
+# Legacy user_report submit
+echo user_report > "$prod_dir/0/report_type"
+echo on > "$prod_dir/0/producer_state"
+echo 4096 > "$prod_dir/0/addr_start"
+echo 8192 > "$prod_dir/0/addr_end"
+echo submit > "$prod_dir/0/producer_state"
+echo off > "$prod_dir/0/producer_state"
+
+# Validation guards on hw_sample producer
+echo hw_sample > "$prod_dir/1/report_type"
+echo 1 > "$prod_dir/1/perf_event/type"
+echo 5 > "$prod_dir/1/perf_event/config"
+echo 0 > "$prod_dir/1/perf_event/freq"
+echo 0 > "$prod_dir/1/perf_event/exclude_kernel"
+echo 0 > "$prod_dir/1/perf_event/exclude_hv"
+
+echo 1 > "$prod_dir/1/perf_event/sample_period"
+echo 1 > "$prod_dir/1/perf_event/sample_phys_addr"
+if "$BB" sh -c 'echo on > "$1"' _ "$prod_dir/1/producer_state" 2>/dev/null; then
+    echo "CHECK1 FAIL: sample_period=1 unexpectedly armed"; exit 1
+fi
+
+echo 1009 > "$prod_dir/1/perf_event/sample_period"
+echo 0 > "$prod_dir/1/perf_event/sample_phys_addr"
+if "$BB" sh -c 'echo on > "$1"' _ "$prod_dir/1/producer_state" 2>/dev/null; then
+    echo "CHECK1 FAIL: sample_phys_addr=0 unexpectedly armed"; exit 1
+fi
+
+echo 1009 > "$prod_dir/1/perf_event/sample_period"
+echo 1 > "$prod_dir/1/perf_event/sample_phys_addr"
+echo on > "$prod_dir/1/producer_state"
+
+if "$BB" sh -c 'echo 0 > "$1"' _ "$prod_dir/nr_producers" 2>/dev/null; then
+    echo "CHECK1 FAIL: nr_producers=0 while armed succeeded"; exit 1
+fi
+if "$BB" sh -c 'echo 1 > "$1"' _ "$prod_dir/1/perf_event/type" 2>/dev/null; then
+    echo "CHECK1 FAIL: perf_event/type write while armed succeeded"; exit 1
+fi
+
+echo off > "$prod_dir/1/producer_state"
+echo 0 > "$prod_dir/nr_producers"
+echo "CHECK1 PASS p0_id=$p0_id p1_id=$p1_id"
+
+replay_phase() {
+    want=$1
+    while IFS="$(printf '\t')" read -r ph path val; do
+        [ "$ph" = "$want" ] || continue
+        case "$val" in
+            __N0_START__) val="$n0_start" ;;
+            __N0_END__)   val="$n0_end" ;;
+            __N1_START__) val="$n1_start" ;;
+            __N1_END__)   val="$n1_end" ;;
+            __PROD0_ID__) val="$prod0_id" ;;
+        esac
+        printf '%s\n' "$val" > "$path"
+    done < /etc/damon/damo-sysfs-writes.tsv
+}
+
+echo "=== Starting 2-NUMA hot/cold workload (${WORKLOAD_MB} MiB hot + ${WORKLOAD_MB} MiB cold on Node 1) ==="
+total_secs=$((P1_SECS + P2_SECS + P3_SECS + 30))
+/bin/numa_workload "$WORKLOAD_MB" "$total_secs" >/tmp/numa.log 2>&1 &
+npid=$!
+i=0
+while ! "$BB" grep -q "WORKLOAD_READY" /tmp/numa.log 2>/dev/null; do
+    i=$((i + 1))
+    [ "$i" -ge 30 ] && { echo "FAIL: timeout waiting for numa_workload"; "$BB" cat /tmp/numa.log || true; exit 1; }
+    "$BB" sleep 1
+done
+"$BB" grep "WORKLOAD_READY" /tmp/numa.log
+
+echo 0 > /sys/kernel/tracing/tracing_on
+echo > /sys/kernel/tracing/trace
+echo 1 > /sys/kernel/tracing/events/damon/damos_quota_goal/enable
+echo 1 > /sys/kernel/tracing/tracing_on
+
+prod0_id=0
+replay_phase PRODUCER_START
+prod0_id=$("$BB" cat "$prod_dir/0/producer_id")
+echo "PRODUCER_ARMED prod0_id=$prod0_id"
+[ "$prod0_id" -eq 3 ] || { echo "FAIL: expected monotonic prod0_id=3 got $prod0_id"; exit 1; }
+
+replay_phase KDAMOND_STAGE
+replay_phase KDAMOND_ON
+
+kd=/sys/kernel/mm/damon/admin/kdamonds/0
+ctx="$kd/contexts/0"
+s0="$ctx/schemes/0"
+s1="$ctx/schemes/1"
+pf="$ctx/monitoring_attrs/probes/0/filters/0"
+
+run_target_phase() {
+    pname=$1
+    tpull=$2
+    tpush=$3
+    psecs=$4
+    do_commit=$5
+
+    if [ "$do_commit" -eq 1 ]; then
+        echo "$tpull" > "$s0/quotas/goals/0/target_value"
+        echo "$tpush" > "$s1/quotas/goals/0/target_value"
+        echo commit > "$kd/state"
+    fi
+
+    echo "=== PHASE $pname: target PULL=$tpull PUSH=$tpush (${psecs}s) ==="
+    elapsed=0
+    peak_bp=0
+    last_bp=0
+    last_c0=0
+    last_c1=0
+    while [ "$elapsed" -lt "$psecs" ]; do
+        step=5
+        rem=$((psecs - elapsed))
+        [ "$rem" -lt "$step" ] && step=$rem
+        "$BB" sleep "$step"
+        elapsed=$((elapsed + step))
+        echo update_schemes_stats > "$kd/state"
+        echo update_schemes_effective_quotas > "$kd/state"
+        s0_sz=$("$BB" cat "$s0/stats/sz_applied")
+        s1_sz=$("$BB" cat "$s1/stats/sz_applied")
+        s0_eff=$("$BB" cat "$s0/quotas/effective_bytes")
+        s1_eff=$("$BB" cat "$s1/quotas/effective_bytes")
+        qg0=$("$BB" cat "$s0/quotas/goals/0/current_value")
+        qg1=$("$BB" cat "$s1/quotas/goals/0/current_value")
+        pstats=$("$BB" tr '\n' ' ' < "$prod_dir/0/perf_event/stats")
+        wstat=$("$BB" grep "WORKLOAD_STAT " /tmp/numa.log | "$BB" tail -n 1 || true)
+        echo "MONITOR phase=$pname t=${elapsed}s s0_sz=$s0_sz s0_eff=$s0_eff s1_sz=$s1_sz s1_eff=$s1_eff qg0=$qg0 qg1=$qg1 perf=[$pstats] | $wstat"
+        if [ -n "$wstat" ]; then
+            hot_near_bp=0; cold_n0=0; cold_n1=0
+            eval "${wstat#WORKLOAD_STAT }"
+            last_bp=$hot_near_bp
+            last_c0=$cold_n0
+            last_c1=$cold_n1
+            [ "$hot_near_bp" -gt "$peak_bp" ] && peak_bp=$hot_near_bp
+        fi
+    done
+
+    submit_ok=0; ring_dropped=0
+    eval "$("$BB" tr '\n' ' ' < "$prod_dir/0/perf_event/stats")"
+    echo "PHASE_SUMMARY phase=$pname target_pull=$tpull target_push=$tpush hot_near_bp=$last_bp peak_hot_near_bp=$peak_bp cold_n0=$last_c0 cold_n1=$last_c1 ring_dropped=$ring_dropped"
+    [ "$ring_dropped" -eq 0 ] || { echo "FAIL: ring_dropped=$ring_dropped in $pname"; exit 1; }
+    eval "${pname}_end=$last_bp"
+    eval "${pname}_peak=$peak_bp"
+    eval "${pname}_c0=$last_c0"
+    eval "${pname}_c1=$last_c1"
+}
+
+run_target_phase "$P1_NAME" "$P1_PULL" "$P1_PUSH" "$P1_SECS" 0
+run_target_phase "$P2_NAME" "$P2_PULL" "$P2_PUSH" "$P2_SECS" 1
+run_target_phase "$P3_NAME" "$P3_PULL" "$P3_PUSH" "$P3_SECS" 1
+
+# Directional verification across the three target_bp phases
+if [ "$P1_PULL" -gt 0 ]; then
+    [ "$p1_peak" -gt 2000 ] || { echo "FAIL: p1_peak ($p1_peak) did not move hot pages toward Node 0"; exit 1; }
+fi
+if [ "$P2_PULL" -gt "$P1_PULL" ]; then
+    [ "$p2_peak" -gt "$p1_end" ] || { echo "FAIL: p2_peak ($p2_peak) did not rise above p1_end ($p1_end)"; exit 1; }
+fi
+if [ "$P3_PULL" -lt "$P2_PULL" ]; then
+    [ "$p3_end" -lt "$p2_peak" ] || { echo "FAIL: p3_end ($p3_end) did not drop below p2_peak ($p2_peak)"; exit 1; }
+fi
+[ "$p3_c1" -gt "$p3_c0" ] || { echo "FAIL: cold pages not retained on Node 1 (cold_n0=$p3_c0 cold_n1=$p3_c1)"; exit 1; }
+
+echo "=== CHECK ISOLATION: filter_producer_id=999999 negative control ==="
+echo 999999 > "$pf/filter_producer_id"
+echo commit > "$kd/state"
+"$BB" sleep 2
+echo update_schemes_stats > "$kd/state"
+s0_before=$("$BB" cat "$s0/stats/sz_applied")
+s1_before=$("$BB" cat "$s1/stats/sz_applied")
+submit_ok=0; ring_dropped=0
+eval "$("$BB" tr '\n' ' ' < "$prod_dir/0/perf_event/stats")"
+sub_before=$submit_ok
+"$BB" sleep 6
+echo update_schemes_stats > "$kd/state"
+s0_after=$("$BB" cat "$s0/stats/sz_applied")
+s1_after=$("$BB" cat "$s1/stats/sz_applied")
+submit_ok=0; ring_dropped=0
+eval "$("$BB" tr '\n' ' ' < "$prod_dir/0/perf_event/stats")"
+sub_after=$submit_ok
+echo "CHECK_ISOLATION s0_delta=$((s0_after - s0_before)) s1_delta=$((s1_after - s1_before)) submit_ok_delta=$((sub_after - sub_before)) ring_dropped=$ring_dropped"
+[ "$s0_after" -eq "$s0_before" ] || { echo "CHECK_ISOLATION FAIL: s0 grew ($s0_before -> $s0_after)"; exit 1; }
+[ "$s1_after" -eq "$s1_before" ] || { echo "CHECK_ISOLATION FAIL: s1 grew ($s1_before -> $s1_after)"; exit 1; }
+[ "$sub_after" -gt "$sub_before" ] || { echo "CHECK_ISOLATION FAIL: submit_ok did not grow"; exit 1; }
+echo "CHECK_ISOLATION PASS s0_delta=0 s1_delta=0 submit_ok_delta=$((sub_after - sub_before))"
+
+replay_phase STOP
+kill -TERM "$npid" 2>/dev/null || true
+wait "$npid" || true
+
+echo 0 > /sys/kernel/tracing/tracing_on
+goal_events=$("$BB" grep -c "damos_quota_goal:" /sys/kernel/tracing/trace || true)
+echo "TOTAL_DAMOS_QUOTA_GOAL_EVENTS=$goal_events"
+[ "$goal_events" -gt 0 ] || { echo "FAIL: zero damos_quota_goal trace events"; exit 1; }
+
+"$BB" grep "WORKLOAD_DONE" /tmp/numa.log || true
+"$BB" grep "pgmigrate" /proc/vmstat || true
+echo "FINAL_NR_DROPPED=$("$BB" cat "$reports_dir/nr_dropped")"
+echo "DAMON_PERF_SOURCES_E2E PASS"
+trap - EXIT
+"$BB" reboot -f

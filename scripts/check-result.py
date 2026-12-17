@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""Parse guest serial log and verify ABI checks, 3-phase target_bp movement,
+producer isolation, and clean completion markers.
+"""
+import re
+import sys
+
+
+def main():
+    if len(sys.argv) != 2:
+        raise SystemExit('usage: check-result.py SERIAL_LOG')
+
+    text = open(sys.argv[1], 'r', errors='replace').read()
+    required = [
+        'CHECK_ABSENT sample_weight_struct=0',
+        'CHECK_NR_DROPPED_MODE=400',
+        'CHECK1 PASS',
+        'CHECK_ISOLATION PASS',
+        'DAMON_PERF_SOURCES_E2E PASS',
+    ]
+    missing = [m for m in required if m not in text]
+    if missing:
+        print('RESULT FAIL: missing markers: %s' % ', '.join(missing), file=sys.stderr)
+        sys.exit(1)
+
+    phase_re = re.compile(
+        r'PHASE_SUMMARY phase=(p[123]) target_pull=(\d+) target_push=(\d+) '
+        r'hot_near_bp=(\d+) peak_hot_near_bp=(\d+) cold_n0=(\d+) cold_n1=(\d+) '
+        r'ring_dropped=(\d+)'
+    )
+    phases = {}
+    for m in phase_re.finditer(text):
+        phases[m.group(1)] = {
+            'target_pull': int(m.group(2)),
+            'target_push': int(m.group(3)),
+            'hot_near_bp': int(m.group(4)),
+            'peak_hot_near_bp': int(m.group(5)),
+            'cold_n0': int(m.group(6)),
+            'cold_n1': int(m.group(7)),
+            'ring_dropped': int(m.group(8)),
+        }
+
+    if set(phases.keys()) != {'p1', 'p2', 'p3'}:
+        print('RESULT FAIL: expected 3 phase summaries, got %s' % sorted(phases.keys()),
+              file=sys.stderr)
+        sys.exit(1)
+
+    ev_m = re.search(r'TOTAL_DAMOS_QUOTA_GOAL_EVENTS=(\d+)', text)
+    goal_events = int(ev_m.group(1)) if ev_m else 0
+    if goal_events <= 0:
+        print('RESULT FAIL: expected > 0 damos_quota_goal trace events, got %d' % goal_events,
+              file=sys.stderr)
+        sys.exit(1)
+
+    print('=== DAMON perf-sources 3-Phase Target BP Summary ===')
+    for pname in ('p1', 'p2', 'p3'):
+        d = phases[pname]
+        print('  %s: target_pull=%d target_push=%d -> hot_near_bp=%d (peak=%d) '
+              'cold_n0=%d cold_n1=%d ring_dropped=%d' % (
+                  pname, d['target_pull'], d['target_push'], d['hot_near_bp'],
+                  d['peak_hot_near_bp'], d['cold_n0'], d['cold_n1'], d['ring_dropped']))
+    print('  damos_quota_goal trace events: %d' % goal_events)
+    print('RESULT PASS')
+
+
+if __name__ == '__main__':
+    main()

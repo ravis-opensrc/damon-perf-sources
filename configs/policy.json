@@ -1,0 +1,35 @@
+{
+  "producer": {
+    "report_type": "hw_sample",
+    "perf_event": {
+      "type": 1,
+      "config": 5,
+      "sample_period": 1009,
+      "freq": 0,
+      "sample_phys_addr": 1,
+      "exclude_kernel": 0,
+      "exclude_hv": 0
+    }
+  },
+  "monitoring": {
+    "sample_us": 50000,
+    "aggr_us": 200000,
+    "ops_update_us": 1000000,
+    "min_nr_regions": 256,
+    "max_nr_regions": 2000,
+    "probe_weight": 1,
+    "probe_hits_wsum_min": 1,
+    "probe_hits_wsum_max": 1000
+  },
+  "quotas": {
+    "sz_bytes": 4194304,
+    "reset_interval_ms": 500,
+    "goal_tuner": "temporal"
+  },
+  "phases": [
+    { "name": "p1", "pull_target_bp": 6000, "push_target_bp": 4000, "duration_s": 25 },
+    { "name": "p2", "pull_target_bp": 8000, "push_target_bp": 2000, "duration_s": 20 },
+    { "name": "p3", "pull_target_bp": 3000, "push_target_bp": 7000, "duration_s": 25 }
+  ],
+  "workload_mb": 32
+}
