@@ -16,16 +16,13 @@ steering, and `damon:damos_quota_goal` tracing.
 
 ## Host requirements
 
-Linux (`x86_64`, or `aarch64` with `x86_64-linux-gnu-gcc` for
-cross-compiling the guest kernel and static workload), plus stock
-`qemu-system-x86_64` (TCG; no nested KVM or special hardware required):
+A Linux `x86_64` host, plus stock `qemu-system-x86_64` (TCG; no
+nested KVM or special hardware required):
 
 ```text
 git build-essential python3 flex bison bc perl curl cpio gzip
 libelf-dev libssl-dev qemu-system-x86
 ```
-
-On an `aarch64` Linux host, also install `gcc-x86-64-linux-gnu`.
 
 ## Quick start
 
@@ -35,6 +32,9 @@ cd damon-perf-sources
 ./run.sh --check
 ./run.sh
 ```
+
+No separate submodule step is needed: `run.sh` initializes the
+`linux` and `damo` submodules at their pinned commits on first build.
 
 Useful options:
 
