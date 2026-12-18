@@ -14,7 +14,7 @@ def main():
     text = open(sys.argv[1], 'r', errors='replace').read()
     required = [
         'CHECK_ABSENT sample_weight_struct=0',
-        'CHECK_NR_DROPPED_MODE=400',
+        'CHECK_ABSENT sample_phys_addr=0',
         'CHECK1 PASS',
         'CHECK_ISOLATION PASS',
         'DAMON_PERF_SOURCES_E2E PASS',
@@ -45,6 +45,29 @@ def main():
         print('RESULT FAIL: expected 3 phase summaries, got %s' % sorted(phases.keys()),
               file=sys.stderr)
         sys.exit(1)
+
+    p1, p2, p3 = [phases[name] for name in ('p1', 'p2', 'p3')]
+    errors = []
+    if any(p['ring_dropped'] for p in phases.values()):
+        errors.append('perf ring drops')
+    if p1['target_pull'] > 0 and p1['peak_hot_near_bp'] <= 2000:
+        errors.append('initial hot migration absent')
+    if (p2['target_pull'] > p1['target_pull'] and
+            p2['peak_hot_near_bp'] <= p1['hot_near_bp']):
+        errors.append('higher target did not increase hot placement')
+    if (p3['target_pull'] < p2['target_pull'] and
+            p3['hot_near_bp'] >= p2['peak_hot_near_bp']):
+        errors.append('lower target did not reduce hot placement')
+    if p3['cold_n1'] <= p3['cold_n0']:
+        errors.append('cold pages not retained on node 1')
+    isolation = re.search(
+        r'CHECK_ISOLATION PASS s0_delta=0 s1_delta=0 submit_ok_delta=(\d+)', text)
+    if not isolation or int(isolation.group(1)) <= 0:
+        errors.append('missing positive producer activity during isolation')
+    if 'DAMON_PERF_SOURCES_E2E FAIL' in text:
+        errors.append('guest failure marker')
+    if errors:
+        raise SystemExit('RESULT FAIL: ' + ', '.join(errors))
 
     ev_m = re.search(r'TOTAL_DAMOS_QUOTA_GOAL_EVENTS=(\d+)', text)
     goal_events = int(ev_m.group(1)) if ev_m else 0

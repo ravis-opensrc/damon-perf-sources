@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Generate a DAMON v5 policy via the damo submodule and export its ordered
+"""Generate a DAMON policy via the damo submodule and export its ordered
 sysfs write plan (with symbolic placeholders for live VM NUMA ranges and
 kernel-assigned producer_id).
 """
@@ -134,6 +134,28 @@ def substitute_sentinels(val):
         str(SENTINEL_PROD_ID): '__PROD0_ID__',
     }
     return repl.get(val, val)
+
+
+def v6_perf_write(path, value):
+    """Translate the pinned damo model at the kernel write boundary."""
+    if '/perf_event/' not in path:
+        return path, value
+    attr = path.rsplit('/', 1)[-1]
+    if attr == 'sample_phys_addr':
+        if value != '1':
+            raise ValueError('v6 requires implicit physical address sampling')
+        return None
+    if attr == 'sample_period':
+        path += '_events'
+    elif attr == 'type':
+        if value != '1':
+            raise ValueError('this harness supports software events only')
+        value = 'software'
+    elif attr == 'config':
+        if value != '5':
+            raise ValueError('this harness supports minor-faults only')
+        value = 'minor-faults'
+    return path, value
 
 
 def main():
@@ -326,7 +348,9 @@ def main():
             if 'sample_weight_struct' in real_path:
                 raise RuntimeError('forbidden attribute emitted: %s' % real_path)
             val = substitute_sentinels(content.strip())
-            writes.append((phase_tag[0], real_path, val))
+            translated = v6_perf_write(real_path, val)
+            if translated is not None:
+                writes.append((phase_tag[0], *translated))
             err_w = orig_write(filepath, content)
             if err_w is not None:
                 return err_w

@@ -48,13 +48,15 @@ Useful options:
 
 ## What the VM run verifies
 
-1. **Reports & producer ABI:** `nr_dropped` (`0400`), monotonic
+1. **Reports & producer ABI:** Per-counter perf stats, monotonic
    `producer_id`, legacy `user_report` submit, `-EINVAL` validation
-   (`sample_period=1`, `sample_phys_addr=0`), and `-EBUSY` guards while
+   (`sample_period_events=1`, invalid event names), and `-EBUSY` guards while
    armed (`nr_producers` resize and `perf_event/type` writes).
 2. **`damo` integration:** Runs `damo`'s unit tests, round-trips
    `configs/policy.json` through `damo`'s parser and sysfs writer, and
-   replays the generated writes inside the guest.
+   translates the pinned numeric perf model to v6 named events and
+   `sample_period_events`, omits implicit `sample_phys_addr`, and replays
+   the generated writes inside the guest.
 3. **3-phase `node_eligible_mem_bp` push-pull migration:** Starts a
    2-NUMA hot/cold workload (`32 MiB` hot + `32 MiB` cold allocated on
    Node 1) sampled via `PERF_COUNT_SW_PAGE_FAULTS_MIN` into an
