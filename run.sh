@@ -132,12 +132,18 @@ bash "$root/scripts/build-kernel.sh" "$root" "$build" "$prefix" "$jobs" "$rebuil
 if (( run_kunit )); then
     kunit_cross=()
     [[ $host_arch == aarch64 ]] && kunit_cross=(--cross_compile=x86_64-linux-gnu-)
+    kunit_features=(
+        --kconfig_add=CONFIG_SMP=y
+        --kconfig_add=CONFIG_NUMA=y
+        --kconfig_add=CONFIG_PERF_EVENTS=y
+        --kconfig_add=CONFIG_DAMON_PERF_SOURCE=y
+    )
     kunit_dir=$(mktemp -d "${TMPDIR:-/tmp}/damon-kunit.XXXXXXXX")
     trap 'rm -rf -- "$kunit_dir"' EXIT
     (
         cd "$root/linux"
         ./tools/testing/kunit/kunit.py config \
-            --arch=x86_64 "${kunit_cross[@]}" \
+            --arch=x86_64 "${kunit_cross[@]}" "${kunit_features[@]}" \
             --kunitconfig=mm/damon/tests/.kunitconfig \
             --build_dir="$kunit_dir"
         if [[ $host_arch == aarch64 ]]; then
@@ -145,7 +151,7 @@ if (( run_kunit )); then
                 CROSS_COMPILE=x86_64-linux-gnu- -j1 tools/objtool
         fi
         ./tools/testing/kunit/kunit.py run \
-            --arch=x86_64 "${kunit_cross[@]}" \
+            --arch=x86_64 "${kunit_cross[@]}" "${kunit_features[@]}" \
             --kunitconfig=mm/damon/tests/.kunitconfig \
             --build_dir="$kunit_dir" \
             --jobs="$jobs" 'damon*'
