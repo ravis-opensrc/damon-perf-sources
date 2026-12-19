@@ -85,7 +85,7 @@ echo 0 > "$prod_dir/nr_producers"
 echo "CHECK1 PASS p0_id=$p0_id p1_id=$p1_id"
 
 read_perf_stats() {
-    for field in submit_ok submit_busy submit_inval no_addr no_ring ring_dropped ring_hwm_max cpus_armed; do
+    for field in submit_ok submit_busy submit_inval no_addr ring_dropped ring_hwm_max cpus_armed; do
         value=$("$BB" cat "$prod_dir/0/perf_event/stats/$field") || return 1
         case "$value" in ""|*[!0-9]*) return 1 ;; esac
         printf '%s=%s ' "$field" "$value"
