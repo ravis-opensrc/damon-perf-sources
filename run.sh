@@ -26,7 +26,7 @@ Usage: ./run.sh [options]
   --jobs N                 Limit parallel build jobs
   --full-submodules        Initialize missing submodules without shallow clones
   --targets P1,P2,P3       Three Node-0 target_bp values (default: 6000,8000,3000)
-  --phase-secs S1,S2,S3    Three phase durations in seconds (default: 25,20,25)
+  --phase-secs S1,S2,S3    Three phase durations in seconds (default: 300,300,300)
   --help                   Show this help
 EOF
 }
@@ -182,7 +182,7 @@ bash "$root/scripts/build-initramfs.sh" "$root" "$build" \
 (( launch )) || { printf 'Build complete: %s\n' "$prefix"; exit 0; }
 
 printf 'Guest serial log: %s/serial.log\n' "$logs"
-timeout 240s qemu-system-x86_64 \
+timeout 1200s qemu-system-x86_64 \
     -machine pc,accel=tcg -smp 2 -m 1024M \
     -object memory-backend-ram,size=512M,id=m0 \
     -object memory-backend-ram,size=512M,id=m1 \

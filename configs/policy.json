@@ -27,9 +27,9 @@
     "goal_tuner": "temporal"
   },
   "phases": [
-    { "name": "p1", "pull_target_bp": 6000, "push_target_bp": 4000, "duration_s": 25 },
-    { "name": "p2", "pull_target_bp": 8000, "push_target_bp": 2000, "duration_s": 20 },
-    { "name": "p3", "pull_target_bp": 3000, "push_target_bp": 7000, "duration_s": 25 }
+    { "name": "p1", "pull_target_bp": 6000, "push_target_bp": 4000, "duration_s": 300 },
+    { "name": "p2", "pull_target_bp": 8000, "push_target_bp": 2000, "duration_s": 300 },
+    { "name": "p3", "pull_target_bp": 3000, "push_target_bp": 7000, "duration_s": 300 }
   ],
   "workload_mb": 32
 }
