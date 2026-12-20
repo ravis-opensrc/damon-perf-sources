@@ -108,7 +108,7 @@ replay_phase() {
 }
 
 echo "=== Starting 2-NUMA hot/cold workload (${WORKLOAD_MB} MiB hot + ${WORKLOAD_MB} MiB cold on Node 1) ==="
-total_secs=$((P1_SECS + P2_SECS + P3_SECS + 180))
+total_secs=$((P1_SECS + P2_SECS + P3_SECS + 30))
 /bin/numa_workload "$WORKLOAD_MB" "$total_secs" >/tmp/numa.log 2>&1 &
 npid=$!
 i=0
